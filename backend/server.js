@@ -220,6 +220,35 @@ io.on("connection", (socket) => {
     }
   });
 
+  // Group video call signaling
+  socket.on(
+    "start-group-call",
+    ({ roomId, roomName, callerId, callerName, invitedUserIds } = {}) => {
+      if (!roomId || !Array.isArray(invitedUserIds)) return;
+
+      const safeRoomName =
+        typeof roomName === "string" && roomName.trim()
+          ? roomName.trim().slice(0, 60)
+          : "Group Video Call";
+
+      const uniqueInvitees = new Set(
+        invitedUserIds.map((id) => String(id)).filter((id) => id && id !== userId)
+      );
+
+      for (const targetUserId of uniqueInvitees) {
+        const targetSocketId = onlineUsers.get(targetUserId);
+        if (targetSocketId) {
+          io.to(targetSocketId).emit("incoming-group-call", {
+            roomId: String(roomId),
+            roomName: safeRoomName,
+            callerId: callerId || userId,
+            callerName: callerName || socket.username,
+          });
+        }
+      }
+    }
+  );
+
   socket.on("disconnect", () => {
     // Only remove if this socket is still the active socket for the user
     if (onlineUsers.get(userId) === socket.id) {

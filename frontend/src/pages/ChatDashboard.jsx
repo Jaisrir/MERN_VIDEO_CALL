@@ -18,6 +18,8 @@ import { useSocket } from "../context/SocketContext";
 import Avatar from "../components/Avatar";
 import VideoCall from "../components/VideoCall";
 import IncomingCallModal from "../components/IncomingCallModal";
+import GroupCallModal from "../components/GroupCallModal";
+import IncomingGroupCallPopup from "../components/IncomingGroupCallPopup";
 
 const formatMessageTime = (isoString) => {
   if (!isoString) return "";
@@ -68,7 +70,9 @@ export default function ChatDashboard() {
 
   // Video call state
   const [incomingCall, setIncomingCall] = useState(null);
-  const [activeCall, setActiveCall] = useState(null); // { roomId, peerId, peerName, status }
+  const [incomingGroupCall, setIncomingGroupCall] = useState(null);
+  const [groupCallModalOpen, setGroupCallModalOpen] = useState(false);
+  const [activeCall, setActiveCall] = useState(null); // { roomId, peerId, peerName, roomName, status, isGroup }
   const [toast, setToast] = useState("");
 
   const messagesEndRef = useRef(null);
@@ -212,23 +216,39 @@ export default function ChatDashboard() {
     };
 
     const handleCallRejected = () => {
+      if (activeCallRef.current?.isGroup) return;
       setActiveCall(null);
       showToast("Call was declined.");
     };
 
     const handleCallEnded = () => {
       setIncomingCall(null);
+      if (activeCallRef.current?.isGroup) return;
       setActiveCall(null);
       showToast("Call ended.");
     };
 
     const handleCallUnavailable = () => {
+      if (activeCallRef.current?.isGroup) return;
       setActiveCall(null);
       showToast("User is currently offline.");
     };
 
+    const handleIncomingGroupCall = (payload) => {
+      if (!payload?.roomId) return;
+      // Don't interrupt if user is already inside this exact room
+      if (activeCallRef.current?.roomId === payload.roomId) return;
+      setIncomingGroupCall({
+        roomId: String(payload.roomId),
+        roomName: payload.roomName || "Group Video Call",
+        callerId: payload.callerId ? String(payload.callerId) : "",
+        callerName: payload.callerName || "Someone",
+      });
+    };
+
     socket.on("receive-message", handleReceiveMessage);
     socket.on("incoming-call", handleIncomingCall);
+    socket.on("incoming-group-call", handleIncomingGroupCall);
     socket.on("call-accepted", handleCallAccepted);
     socket.on("call-rejected", handleCallRejected);
     socket.on("call-ended", handleCallEnded);
@@ -237,6 +257,7 @@ export default function ChatDashboard() {
     return () => {
       socket.off("receive-message", handleReceiveMessage);
       socket.off("incoming-call", handleIncomingCall);
+      socket.off("incoming-group-call", handleIncomingGroupCall);
       socket.off("call-accepted", handleCallAccepted);
       socket.off("call-rejected", handleCallRejected);
       socket.off("call-ended", handleCallEnded);
@@ -295,6 +316,7 @@ export default function ChatDashboard() {
       peerId: String(selectedUser._id),
       peerName: selectedUser.username,
       status: "calling",
+      isGroup: false,
     });
   };
 
@@ -311,6 +333,7 @@ export default function ChatDashboard() {
       peerId: incomingCall.from,
       peerName: incomingCall.callerName,
       status: "connected",
+      isGroup: false,
     });
     setIncomingCall(null);
   };
@@ -324,9 +347,60 @@ export default function ChatDashboard() {
     setIncomingCall(null);
   };
 
+  const handleStartGroupCall = ({ roomId, roomName, invitedUserIds }) => {
+    if (!user || !socket || !roomId) return;
+
+    if (Array.isArray(invitedUserIds) && invitedUserIds.length > 0) {
+      socket.emit("start-group-call", {
+        roomId,
+        roomName,
+        callerId: user._id,
+        callerName: user.username,
+        invitedUserIds,
+      });
+    }
+
+    setGroupCallModalOpen(false);
+    setActiveCall({
+      roomId,
+      roomName,
+      peerId: null,
+      peerName: roomName,
+      status: "connected",
+      isGroup: true,
+    });
+  };
+
+  const handleJoinGroupRoom = ({ roomId, roomName }) => {
+    if (!roomId) return;
+    setGroupCallModalOpen(false);
+    setIncomingGroupCall(null);
+    setActiveCall({
+      roomId,
+      roomName: roomName || "Group Video Call",
+      peerId: null,
+      peerName: roomName || "Group Video Call",
+      status: "connected",
+      isGroup: true,
+    });
+  };
+
+  const handleJoinIncomingGroupCall = () => {
+    if (!incomingGroupCall) return;
+    handleJoinGroupRoom({
+      roomId: incomingGroupCall.roomId,
+      roomName: incomingGroupCall.roomName,
+    });
+  };
+
+  const handleDeclineIncomingGroupCall = () => {
+    setIncomingGroupCall(null);
+  };
+
   const handleEndCall = useCallback(() => {
     const current = activeCallRef.current;
-    if (current?.peerId && socket) {
+    // Only emit 1-on-1 end-call when leaving a 1-on-1 call; group rooms stay open
+    if (current && !current.isGroup && current.peerId && socket) {
       socket.emit("end-call", { to: current.peerId });
     }
     setActiveCall(null);
@@ -395,18 +469,20 @@ export default function ChatDashboard() {
         } w-full flex-col border-r border-slate-800/90 bg-[#11141c] md:w-80 lg:w-[340px]`}
       >
         {/* App Header */}
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/20">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-3.5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-md shadow-indigo-500/20">
               <MessageSquareText className="h-4 w-4" />
             </div>
-            <div>
-              <p className="text-sm font-bold tracking-tight text-white">PulseChat</p>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold tracking-tight text-white">PulseChat</p>
               <p className="flex items-center gap-1 text-[11px] text-slate-400">
                 {isConnected ? (
                   <>
                     <Wifi className="h-3 w-3 text-emerald-400" />
                     <span className="text-emerald-400">Live</span>
+                    <span className="text-slate-600">•</span>
+                    <span>{onlineCount} online</span>
                   </>
                 ) : (
                   <>
@@ -418,10 +494,15 @@ export default function ChatDashboard() {
             </div>
           </div>
 
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800/80 px-2.5 py-1 text-[11px] font-medium text-slate-300">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            {onlineCount} online
-          </span>
+          <button
+            type="button"
+            onClick={() => setGroupCallModalOpen(true)}
+            title="Start or join a group video call"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-indigo-600/20 px-2.5 py-2 text-xs font-semibold text-indigo-300 ring-1 ring-indigo-500/35 transition hover:bg-indigo-600 hover:text-white hover:ring-indigo-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-400"
+          >
+            <Users className="h-3.5 w-3.5" />
+            <span>Group Call</span>
+          </button>
         </div>
 
         {/* Search */}
@@ -727,20 +808,39 @@ export default function ChatDashboard() {
         )}
       </main>
 
-      {/* Incoming Call Modal */}
+      {/* Incoming 1-on-1 Call Modal */}
       <IncomingCallModal
         incomingCall={incomingCall}
         onAccept={handleAcceptCall}
         onReject={handleRejectCall}
       />
 
-      {/* Active Video Call Modal */}
+      {/* Incoming Group Call Invite Popup */}
+      <IncomingGroupCallPopup
+        invite={incomingGroupCall}
+        onJoin={handleJoinIncomingGroupCall}
+        onDecline={handleDeclineIncomingGroupCall}
+      />
+
+      {/* Create / Join Group Call Modal */}
+      <GroupCallModal
+        isOpen={groupCallModalOpen}
+        users={users}
+        onlineSet={onlineSet}
+        onClose={() => setGroupCallModalOpen(false)}
+        onStartGroupCall={handleStartGroupCall}
+        onJoinRoom={handleJoinGroupRoom}
+      />
+
+      {/* Active Video Call Modal (1-on-1 or Group) */}
       {activeCall && user && (
         <VideoCall
           roomId={activeCall.roomId}
           currentUser={user}
           peerName={activeCall.peerName}
+          roomName={activeCall.roomName}
           callStatus={activeCall.status}
+          isGroup={Boolean(activeCall.isGroup)}
           onClose={handleEndCall}
         />
       )}
